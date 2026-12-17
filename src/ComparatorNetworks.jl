@@ -75,7 +75,7 @@ end
 end
 
 
-################################################## COMPARATOR NETWORK EVALUATION
+##################################################################### EVALUATION
 
 
 export evaluate!, evaluate, depth!, depth
@@ -137,10 +137,10 @@ end
 end
 
 
-################################################## COMPARATOR NETWORK VALIDATION
+######################################################################## TESTING
 
 
-export passes_all_tests!
+export adaptive_all!, passes_all_tests!
 
 
 @inline function _move_to_front!(
@@ -194,6 +194,85 @@ function passes_all_tests!(
         copyto!(workspace, items)
         return predicate(evaluate!(workspace, network, f))
     end
+end
+
+
+############################################################ GREEDY OPTIMIZATION
+
+
+export prune!, grow!
+
+
+@inline function _move!(items::AbstractVector, i::Integer, j::Integer)
+    @boundscheck checkbounds(items, i)
+    @boundscheck checkbounds(items, j)
+    x = @inbounds items[i]
+    if i == j
+        return false
+    elseif i > j
+        @inbounds while i != j
+            k = prevind(items, i)
+            items[i] = items[k]
+            i = k
+        end
+    else
+        @inbounds while i != j
+            k = nextind(items, i)
+            items[i] = items[k]
+            i = k
+        end
+    end
+    @inbounds items[j] = x
+    return true
+end
+
+
+@inline function prune!(
+    predicate::P,
+    network::ComparatorNetwork;
+    rev::Bool=true,
+) where {P}
+    gates = network.gates
+    while !isempty(gates)
+        n = length(gates)
+        if !rev
+            @inbounds _move!(gates, 1, n)
+        end
+        g = pop!(gates)
+        for k = (n-1):-1:1
+            i = rev ? k : length(gates) - (k - 1)
+            if predicate(network)
+                g = @inbounds gates[i]
+                @inbounds deleteat!(gates, i)
+            else
+                @inbounds g, gates[i] = gates[i], g
+            end
+        end
+        if !predicate(network)
+            push!(gates, g)
+            if rev
+                @inbounds _move!(gates, length(gates), 1)
+            end
+        end
+        if length(gates) == n
+            break
+        end
+    end
+    return network
+end
+
+
+function grow!(predicate::P, network::ComparatorNetwork, gates::Any) where {P}
+    if predicate(network)
+        return true
+    end
+    for g in gates
+        push!(network.gates, g)
+        if predicate(network)
+            return true
+        end
+    end
+    return false
 end
 
 
