@@ -151,6 +151,58 @@ end
 end
 
 
+############################################################### PARETO FRONTIERS
+
+
+export pareto_dominates, pareto_dominated, pareto_insert!, pareto_merge!
+
+
+@inline pareto_dominates(s::NTuple{D,Any}, t::NTuple{D,Any}) where {D} =
+    all(s .<= t) & any(s .< t)
+
+@inline pareto_dominated(s::Tuple, scores::Any) =
+    any(t -> pareto_dominates(t, s), scores)
+
+
+@inline _remove_dominated!(frontier::Dict{S,Set{T}}, s::S) where {S,T} =
+    filter!(((t, _),) -> !pareto_dominates(s, t), frontier)
+
+
+function pareto_insert!(frontier::Dict{S,Set{T}}, s::S, x::T) where {S,T}
+    xs = get(frontier, s, nothing)
+    if !isnothing(xs)
+        return !Base.in!(x, xs)
+    end
+    if pareto_dominated(s, keys(frontier))
+        return false
+    end
+    _remove_dominated!(frontier, s)
+    frontier[s] = push!(Set{T}(), x)
+    return true
+end
+
+
+function pareto_merge!(dst::Dict{S,Set{T}}, src::Dict{S,Set{T}}) where {S,T}
+    changed = false
+    for (s, xs) in src
+        if isempty(xs)
+            continue
+        end
+        ys = get(dst, s, nothing)
+        if !isnothing(ys)
+            for x in xs
+                changed |= !Base.in!(x, ys)
+            end
+        elseif !pareto_dominated(s, keys(dst))
+            _remove_dominated!(dst, s)
+            dst[s] = copy(xs)
+            changed = true
+        end
+    end
+    return changed
+end
+
+
 ################################################################################
 
 end
