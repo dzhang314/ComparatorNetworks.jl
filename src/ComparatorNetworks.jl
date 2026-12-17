@@ -124,7 +124,7 @@ end
 ) where {I,F}
     fill!(depths, zero(I))
     evaluate!(depths, network, f)
-    return maximum(depths; init=zero(I))
+    return reduce(max, depths; init=zero(I))
 end
 
 
@@ -134,6 +134,66 @@ end
 ) where {N,F}
     depths = evaluate(ntuple(_ -> 0, Val{N}()), network, f)
     return maximum(depths; init=0)
+end
+
+
+################################################## COMPARATOR NETWORK VALIDATION
+
+
+export passes_all_tests!
+
+
+@inline function _move_to_front!(
+    items::AbstractVector{T},
+    index::Integer,
+    item::T,
+) where {T}
+    @boundscheck checkbounds(items, index)
+    _one = firstindex(items)
+    @inbounds if index != _one
+        if (items isa Vector) & isbitstype(T)
+            copyto!(items, nextind(items, _one), items, _one, index - _one)
+        else
+            # Work around https://github.com/JuliaLang/julia/issues/56424
+            # which still exists on Julia LTS 1.10.14.
+            while index != _one
+                prev = prevind(items, index)
+                items[index] = items[prev]
+                index = prev
+            end
+        end
+        items[_one] = item
+    end
+    return items
+end
+
+
+@inline function adaptive_all!(predicate::P, items::AbstractVector) where {P}
+    for i in eachindex(items)
+        if !predicate(@inbounds(items[i]))
+            @inbounds _move_to_front!(items, i, items[i])
+            return false
+        end
+    end
+    return true
+end
+
+
+function passes_all_tests!(
+    cases::AbstractVector{T},
+    network::ComparatorNetwork{N},
+    predicate::P,
+    f::F=((op, x, y) -> op(x, y));
+    workspace::AbstractVector=Vector{eltype(T)}(undef, N),
+) where {T,N,P,F}
+    Base.require_one_based_indexing(workspace)
+    @assert length(workspace) == N
+    return adaptive_all!(cases) do items
+        @inline
+        @assert length(items) == N
+        copyto!(workspace, items)
+        return predicate(evaluate!(workspace, network, f))
+    end
 end
 
 
