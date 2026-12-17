@@ -81,73 +81,59 @@ end
 export evaluate!, evaluate, depth!, depth
 
 
-function evaluate!(
-    f::F,
-    data::AbstractVector,
+@inline function evaluate!(
+    items::AbstractVector,
     network::ComparatorNetwork{N},
-) where {F,N}
-    Base.require_one_based_indexing(data)
-    @assert length(data) == N
+    f::F=((op, x, y) -> op(x, y)),
+) where {N,F}
+    Base.require_one_based_indexing(items)
+    @assert length(items) == N
     for g in network.gates
-        data[g.i], data[g.j] = f(g.op, data[g.i], data[g.j])
+        items[g.i], items[g.j] = f(g.op, items[g.i], items[g.j])
     end
-    return data
+    return items
 end
 
-evaluate!(data::AbstractVector, network::ComparatorNetwork) =
-    evaluate!((op, x, y) -> op(x, y), data, network)
 
-
-function evaluate(
-    f::F,
-    data::NTuple{N},
+@inline function evaluate(
+    items::NTuple{N},
     network::ComparatorNetwork{N},
-) where {F,N}
+    f::F=((op, x, y) -> op(x, y)),
+) where {N,F}
     for g in network.gates
-        x, y = f(g.op, data[g.i], data[g.j])
-        prev = data
-        data = ntuple(Val{N}()) do k
+        x, y = f(g.op, items[g.i], items[g.j])
+        prev = items
+        items = ntuple(Val{N}()) do k
             return ifelse(k == g.j, y, ifelse(k == g.i, x, @inbounds(prev[k])))
         end
     end
-    return data
+    return items
 end
 
-evaluate(data::NTuple{N}, network::ComparatorNetwork{N}) where {N} =
-    evaluate((op, x, y) -> op(x, y), data, network)
+
+@inline function _unit_delay(::Any, x::I, y::I) where {I}
+    d = max(x, y) + one(I)
+    return (d, d)
+end
 
 
-function depth!(
-    f::F,
+@inline function depth!(
     depths::AbstractVector{I},
     network::ComparatorNetwork,
-) where {F,I}
+    f::F=_unit_delay,
+) where {I,F}
     fill!(depths, zero(I))
-    evaluate!(f, depths, network)
+    evaluate!(depths, network, f)
     return maximum(depths; init=zero(I))
 end
 
-function depth!(
-    depths::AbstractVector{I},
-    network::ComparatorNetwork,
-) where {I}
-    return depth!(depths, network) do _, x, y
-        d = max(x, y) + one(I)
-        return (d, d)
-    end
-end
 
-
-@inline function depth(f::F, network::ComparatorNetwork{N}) where {F,N}
-    depths = evaluate(f, ntuple(_ -> 0, Val{N}()), network)
+@inline function depth(
+    network::ComparatorNetwork{N},
+    f::F=_unit_delay,
+) where {N,F}
+    depths = evaluate(ntuple(_ -> 0, Val{N}()), network, f)
     return maximum(depths; init=0)
-end
-
-@inline function depth(network::ComparatorNetwork)
-    return depth(network) do _, x, y
-        d = max(x, y) + 1
-        return (d, d)
-    end
 end
 
 
