@@ -1,7 +1,5 @@
 module ComparatorNetworks
 
-using Random: AbstractRNG
-
 ############################################################ GATE DATA STRUCTURE
 
 
@@ -101,10 +99,13 @@ export forward_gates, all_gates
 export evaluate!, evaluate, depth!, depth
 
 
+@inline _apply_gate(op::T, x::Any, y::Any) where {T} = op(x, y)
+
+
 @inline function evaluate!(
     items::AbstractVector,
     network::ComparatorNetwork{N},
-    f::F=((op, x, y) -> op(x, y)),
+    f::F=_apply_gate,
 ) where {N,F}
     Base.require_one_based_indexing(items)
     @assert length(items) == N
@@ -118,7 +119,7 @@ end
 @inline function evaluate(
     items::NTuple{N},
     network::ComparatorNetwork{N},
-    f::F=((op, x, y) -> op(x, y)),
+    f::F=_apply_gate,
 ) where {N,F}
     for g in network.gates
         x, y = f(g.op, items[g.i], items[g.j])
@@ -163,35 +164,45 @@ end
 export adaptive_all!, passes_all_tests!
 
 
-@inline function _move_to_front!(
+@inline function _move!(
     items::AbstractVector{T},
-    index::Integer,
-    item::T,
+    i::Integer,
+    j::Integer,
 ) where {T}
-    @boundscheck checkbounds(items, index)
-    _one = firstindex(items)
-    @inbounds if index != _one
-        if (items isa Vector) & isbitstype(T)
-            copyto!(items, nextind(items, _one), items, _one, index - _one)
+    @boundscheck checkbounds(items, i)
+    @boundscheck checkbounds(items, j)
+    x = @inbounds items[i]
+    if i == j
+        return false
+    elseif (items isa Vector) & isbitstype(T)
+        @inbounds if i > j
+            copyto!(items, j + 1, items, j, i - j)
         else
-            # Work around https://github.com/JuliaLang/julia/issues/56424
-            # which still exists on Julia LTS 1.10.14.
-            while index != _one
-                prev = prevind(items, index)
-                items[index] = items[prev]
-                index = prev
-            end
+            copyto!(items, i, items, i + 1, j - i)
         end
-        items[_one] = item
+        # https://github.com/JuliaLang/julia/issues/56424
+    elseif i > j
+        @inbounds while i != j
+            k = prevind(items, i)
+            items[i] = items[k]
+            i = k
+        end
+    else
+        @inbounds while i != j
+            k = nextind(items, i)
+            items[i] = items[k]
+            i = k
+        end
     end
-    return items
+    @inbounds items[j] = x
+    return true
 end
 
 
 @inline function adaptive_all!(predicate::P, items::AbstractVector) where {P}
     for i in eachindex(items)
         if !predicate(@inbounds(items[i]))
-            @inbounds _move_to_front!(items, i, items[i])
+            @inbounds _move!(items, i, firstindex(items))
             return false
         end
     end
@@ -203,7 +214,7 @@ function passes_all_tests!(
     cases::AbstractVector{T},
     network::ComparatorNetwork{N},
     predicate::P,
-    f::F=((op, x, y) -> op(x, y));
+    f::F=_apply_gate;
     workspace::AbstractVector=Vector{eltype(T)}(undef, N),
 ) where {T,N,P,F}
     Base.require_one_based_indexing(workspace)
@@ -221,30 +232,6 @@ end
 
 
 export prune!, grow!
-
-
-@inline function _move!(items::AbstractVector, i::Integer, j::Integer)
-    @boundscheck checkbounds(items, i)
-    @boundscheck checkbounds(items, j)
-    x = @inbounds items[i]
-    if i == j
-        return false
-    elseif i > j
-        @inbounds while i != j
-            k = prevind(items, i)
-            items[i] = items[k]
-            i = k
-        end
-    else
-        @inbounds while i != j
-            k = nextind(items, i)
-            items[i] = items[k]
-            i = k
-        end
-    end
-    @inbounds items[j] = x
-    return true
-end
 
 
 @inline function prune!(
