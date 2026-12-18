@@ -75,6 +75,26 @@ end
 end
 
 
+################################################################# GATE ITERATORS
+
+
+export forward_gates, all_gates
+
+
+@inline forward_gates(
+    ::Type{ComparatorNetwork{N,T,I}},
+    op::T=T.instance,
+) where {N,T,I} =
+    (Gate{T,I}(op, i, j) for j = one(I):I(N) for i = one(I):(j-one(I)))
+
+
+@inline all_gates(
+    ::Type{ComparatorNetwork{N,T,I}},
+    op::T=T.instance,
+) where {N,T,I} =
+    (Gate{T,I}(op, i, j) for i = one(I):I(N) for j = one(I):I(N) if i != j)
+
+
 ##################################################################### EVALUATION
 
 
@@ -118,13 +138,13 @@ end
 
 
 @inline function depth!(
-    depths::AbstractVector{I},
+    wire_depths::AbstractVector{I},
     network::ComparatorNetwork,
     f::F=_unit_delay,
 ) where {I,F}
-    fill!(depths, zero(I))
-    evaluate!(depths, network, f)
-    return reduce(max, depths; init=zero(I))
+    fill!(wire_depths, zero(I))
+    evaluate!(wire_depths, network, f)
+    return reduce(max, wire_depths; init=zero(I))
 end
 
 
@@ -132,8 +152,8 @@ end
     network::ComparatorNetwork{N},
     f::F=_unit_delay,
 ) where {N,F}
-    depths = evaluate(ntuple(_ -> 0, Val{N}()), network, f)
-    return maximum(depths; init=0)
+    wire_depths = evaluate(ntuple(_ -> 0, Val{N}()), network, f)
+    return maximum(wire_depths; init=0)
 end
 
 
@@ -276,6 +296,56 @@ function grow!(predicate::P, network::ComparatorNetwork, gates::Any) where {P}
 end
 
 
+################################################################### CANONIZATION
+
+
+export gate_depths!, canonize!
+
+
+@inline function gate_depths!(
+    gate_depths::AbstractVector{I},
+    wire_depths::AbstractVector{I},
+    network::ComparatorNetwork{N},
+) where {N,I}
+    Base.require_one_based_indexing(gate_depths, wire_depths)
+    @assert length(gate_depths) == length(network)
+    @assert length(wire_depths) == N
+    fill!(wire_depths, zero(I))
+    for (k, g) in enumerate(network.gates)
+        d = max(wire_depths[g.i], wire_depths[g.j]) + one(I)
+        @inbounds gate_depths[k] = d
+        @inbounds wire_depths[g.i], wire_depths[g.j] = d, d
+    end
+    return gate_depths
+end
+
+
+@inline function canonize!(
+    network::ComparatorNetwork,
+    gate_depths::AbstractVector{I},
+    wire_depths::AbstractVector{I},
+) where {I}
+    gate_depths!(gate_depths, wire_depths, network)
+    gates = network.gates
+    @inbounds for i = 2:length(gates)
+        g = gates[i]
+        d = gate_depths[i]
+        j = i
+        while (j > 1) && ((d, g.i) < (gate_depths[j-1], gates[j-1].i))
+            gates[j] = gates[j-1]
+            gate_depths[j] = gate_depths[j-1]
+            j -= 1
+        end
+        gates[j] = g
+        gate_depths[j] = d
+    end
+    return network
+end
+
+canonize!(network::ComparatorNetwork{N}) where {N} = canonize!(
+    network, Vector{Int}(undef, length(network)), Vector{Int}(undef, N))
+
+
 ############################################################### PARETO FRONTIERS
 
 
@@ -293,34 +363,60 @@ export pareto_dominates, pareto_dominated, pareto_insert!, pareto_merge!
     filter!(((t, _),) -> !pareto_dominates(s, t), frontier)
 
 
-function pareto_insert!(frontier::Dict{S,Set{T}}, s::S, x::T) where {S,T}
-    xs = get(frontier, s, nothing)
-    if !isnothing(xs)
-        return !Base.in!(x, xs)
-    end
-    if pareto_dominated(s, keys(frontier))
+const _ParetoWorkspace{C,I} = Tuple{C,AbstractVector{I},AbstractVector{I}}
+
+function pareto_insert!(
+    frontier::Dict{S,Set{C}},
+    score::S,
+    network::C;
+    workspace::Union{Nothing,_ParetoWorkspace{C}}=nothing,
+) where {S,C<:ComparatorNetwork}
+    networks = get(frontier, score, nothing)
+    if isnothing(networks) && pareto_dominated(score, keys(frontier))
         return false
     end
-    _remove_dominated!(frontier, s)
-    frontier[s] = push!(Set{T}(), x)
+    if isnothing(workspace)
+        canonized = canonize!(copy(network))
+    else
+        canonized, gate_depths, wire_depths = workspace
+        Base.require_one_based_indexing(gate_depths)
+        copy!(canonized, network)
+        if length(gate_depths) < length(network)
+            resize!(gate_depths, length(network))
+        end
+        gate_depths_view = @inbounds(view(gate_depths, 1:length(network)))
+        canonize!(canonized, gate_depths_view, wire_depths)
+        if (!isnothing(networks)) && (canonized in networks)
+            return false
+        end
+        canonized = copy(canonized)
+    end
+    if !isnothing(networks)
+        return !Base.in!(canonized, networks)
+    end
+    _remove_dominated!(frontier, score)
+    frontier[score] = push!(Set{C}(), canonized)
     return true
 end
 
 
-function pareto_merge!(dst::Dict{S,Set{T}}, src::Dict{S,Set{T}}) where {S,T}
+function pareto_merge!(
+    dst::Dict{S,Set{T}},
+    src::Dict{S,Set{T}},
+) where {S,T}
     changed = false
-    for (s, xs) in src
-        if isempty(xs)
+    for (score, candidates) in src
+        if isempty(candidates)
             continue
         end
-        ys = get(dst, s, nothing)
-        if !isnothing(ys)
-            for x in xs
-                changed |= !Base.in!(x, ys)
+        stored = get(dst, score, nothing)
+        if !isnothing(stored)
+            for candidate in candidates
+                changed |= !Base.in!(candidate, stored)
             end
-        elseif !pareto_dominated(s, keys(dst))
-            _remove_dominated!(dst, s)
-            dst[s] = copy(xs)
+        elseif !pareto_dominated(score, keys(dst))
+            _remove_dominated!(dst, score)
+            dst[score] = copy(candidates)
             changed = true
         end
     end
