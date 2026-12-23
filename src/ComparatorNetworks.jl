@@ -16,9 +16,6 @@ end
 @inline Base.:(==)(g::Gate, h::Gate) =
     (g.op == h.op) & (g.i == h.i) & (g.j == h.j)
 
-@inline Base.isequal(g::Gate, h::Gate) =
-    isequal(g.op, h.op) & isequal(g.i, h.i) & isequal(g.j, h.j)
-
 @inline Base.hash(g::Gate, h::UInt) = hash(g.j, hash(g.i, hash(g.op, h)))
 
 
@@ -40,11 +37,6 @@ ComparatorNetwork{N}(gates::AbstractVector{Gate{T,I}}) where {N,T,I} =
     a::ComparatorNetwork{N},
     b::ComparatorNetwork{N},
 ) where {N} = (a.gates == b.gates)
-
-@inline Base.isequal(
-    a::ComparatorNetwork{N},
-    b::ComparatorNetwork{N},
-) where {N} = isequal(a.gates, b.gates)
 
 @inline Base.hash(network::ComparatorNetwork{N}, h::UInt) where {N} =
     hash(network.gates, hash(N, h))
