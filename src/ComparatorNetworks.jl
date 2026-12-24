@@ -403,6 +403,35 @@ function pareto_merge!(
 end
 
 
+################################################ DECISION DIAGRAM DATA STRUCTURE
+
+
+export DecisionDiagram
+
+
+struct DecisionDiagram{K}
+    layers::Vector{Vector{NTuple{K,Int}}}
+    accept_states::BitVector
+end
+
+DecisionDiagram{K}(n::Integer) where {K} =
+    DecisionDiagram{K}([[ntuple(_ -> 1, Val{K}())] for _ = 1:n], trues(1))
+
+
+@inline Base.:(==)(a::DecisionDiagram{K}, b::DecisionDiagram{K}) where {K} =
+    (a.accept_states == b.accept_states) && (a.layers == b.layers)
+
+@inline Base.hash(diagram::DecisionDiagram{K}, h::UInt) where {K} =
+    hash(diagram.accept_states, hash(diagram.layers, hash(K, h)))
+
+
+@inline Base.length(diagram::DecisionDiagram) = length(diagram.layers)
+
+
+Base.copy(diagram::DecisionDiagram{K}) where {K} =
+    DecisionDiagram{K}(copy.(diagram.layers), copy(diagram.accept_states))
+
+
 ################################################################################
 
 end
