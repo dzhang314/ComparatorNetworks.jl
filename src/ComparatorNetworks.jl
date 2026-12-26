@@ -325,6 +325,37 @@ canonize!(network::ComparatorNetwork{N}) where {N} = canonize!(
     network, Vector{Int}(undef, length(network)), Vector{Int}(undef, N))
 
 
+#################################################################### COST MODELS
+
+
+export GateCost, unit_cost, primitive_cost
+
+
+struct GateCost
+    work::NTuple{3,Int} # (first output, second output, both outputs)
+    delays::NTuple{2,NTuple{2,Int}} # delay[j][i] from input i to output j
+
+    @inline function GateCost(
+        work::NTuple{3,Int},
+        delays::NTuple{2,NTuple{2,Int}},
+    )
+        w1, w2, w12 = work
+        @assert !signbit(w1) & !signbit(w2)
+        @assert max(w1, w2) <= w12
+        @assert minimum(minimum.(delays)) >= -1
+        return new(work, delays)
+    end
+end
+
+@inline GateCost(work::NTuple{3,Int}, (d1, d2)::NTuple{2,Int}) =
+    GateCost(work, ((d1, d1), (d2, d2)))
+
+
+@inline unit_cost(::T) where {T} = GateCost((1, 1, 1), (1, 1))
+
+@inline primitive_cost(::typeof(minmax)) = GateCost((1, 1, 2), (1, 1))
+
+
 ############################################################### PARETO FRONTIERS
 
 
