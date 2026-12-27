@@ -116,9 +116,9 @@ end
     for g in network.gates
         x, y = f(g.op, items[g.i], items[g.j])
         prev = items
-        items = ntuple(Val{N}()) do k
-            return ifelse(k == g.j, y, ifelse(k == g.i, x, @inbounds(prev[k])))
-        end
+        items = ntuple(
+            k -> ifelse(k == g.i, x, ifelse(k == g.j, y, @inbounds(prev[k]))),
+            Val{N}())
     end
     return items
 end
@@ -239,7 +239,7 @@ export prune!, grow!
         end
         g = pop!(gates)
         for k = (n-1):-1:1
-            i = rev ? k : length(gates) - (k - 1)
+            i = ifelse(rev, k, length(gates) - (k - 1))
             if predicate(network)
                 g = @inbounds gates[i]
                 @inbounds deleteat!(gates, i)
@@ -354,6 +354,42 @@ end
 @inline unit_cost(::T) where {T} = GateCost((1, 1, 1), (1, 1))
 
 @inline primitive_cost(::typeof(minmax)) = GateCost((1, 1, 2), (1, 1))
+
+
+struct _SuffixCost{N}
+    work::Int
+    delays::NTuple{N,Int} # delay -1 means no live output depends on this wire
+end
+
+@inline _SuffixCost(live_outputs::NTuple{N,Bool}) where {N} =
+    _SuffixCost(0, ifelse.(live_outputs, 0, -1))
+
+
+@inline _add_delays(d1::Int, d2::Int) =
+    ifelse(signbit(d1) | signbit(d2), -1, d1 + d2)
+
+
+@inline _gate_work((w1, w2, w12)::NTuple{3,Int}, live1::Bool, live2::Bool) =
+    ifelse(live1, ifelse(live2, w12, w1), ifelse(live2, w2, 0))
+
+
+@inline _input_delays((row1, row2)::NTuple{2,NTuple{2,Int}}, d1::Int, d2::Int) =
+    max.(_add_delays.(row1, d1), _add_delays.(row2, d2))
+
+
+@inline function _prepend_cost(
+    cost_model::GateCost,
+    suffix_cost::_SuffixCost{N},
+    g::Gate,
+) where {N}
+    di, dj = suffix_cost.delays[g.i], suffix_cost.delays[g.j]
+    work = _gate_work(cost_model.work, !signbit(di), !signbit(dj))
+    x, y = _input_delays(cost_model.delays, di, dj)
+    delays = ntuple(
+        k -> ifelse(k == g.i, x, ifelse(k == g.j, y, suffix_cost.delays[k])),
+        Val{N}())
+    return _SuffixCost(work + suffix_cost.work, delays)
+end
 
 
 ############################################################### PARETO FRONTIERS
