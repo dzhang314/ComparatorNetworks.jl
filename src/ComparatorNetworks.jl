@@ -108,17 +108,36 @@ export evaluate!, evaluate, depth!, depth
 end
 
 
+@inline function _replace_pair(
+    x::NTuple{N,Any},
+    g::Gate,
+    a::A,
+    b::B,
+) where {N,A,B}
+    @boundscheck (x[g.i], x[g.j])
+    i = ntuple(==(g.i), Val{N}())
+    j = ntuple(==(g.j), Val{N}())
+    return ntuple(k -> ifelse(i[k], a, ifelse(j[k], b, x[k])), Val{N}())
+end
+
+
 @inline function evaluate(
-    items::NTuple{N},
+    items::NTuple{N,Any},
+    g::Gate,
+    f::F=_apply_gate,
+) where {N,F}
+    x, y = f(g.op, items[g.i], items[g.j])
+    return @inbounds _replace_pair(items, g, x, y)
+end
+
+
+@inline function evaluate(
+    items::NTuple{N,Any},
     network::ComparatorNetwork{N},
     f::F=_apply_gate,
 ) where {N,F}
     for g in network.gates
-        x, y = f(g.op, items[g.i], items[g.j])
-        prev = items
-        items = ntuple(
-            k -> ifelse(k == g.i, x, ifelse(k == g.j, y, @inbounds(prev[k]))),
-            Val{N}())
+        items = @inline evaluate(items, g, f)
     end
     return items
 end
@@ -203,19 +222,22 @@ end
 
 
 function passes_all_tests!(
-    cases::AbstractVector{T},
+    domain::D,
     network::ComparatorNetwork{N},
-    predicate::P,
+    postcondition::P,
     f::F=_apply_gate;
-    workspace::AbstractVector=Vector{eltype(T)}(undef, N),
-) where {T,N,P,F}
+    workspace::AbstractVector=Vector{
+        eltype(Iterators.flatten(domain))}(undef, N),
+) where {D,N,P,F}
+    _all = ifelse(domain isa AbstractVector, adaptive_all!, all)
     Base.require_one_based_indexing(workspace)
     @assert length(workspace) == N
-    return adaptive_all!(cases) do items
+    return _all(domain) do inputs
         @inline
-        @assert length(items) == N
-        copyto!(workspace, items)
-        return predicate(evaluate!(workspace, network, f))
+        @assert length(inputs) == N
+        copyto!(workspace, inputs)
+        outputs = evaluate!(workspace, network, f)
+        return postcondition(inputs, outputs)
     end
 end
 
@@ -385,9 +407,7 @@ end
     di, dj = suffix_cost.delays[g.i], suffix_cost.delays[g.j]
     work = _gate_work(cost_model.work, !signbit(di), !signbit(dj))
     x, y = _input_delays(cost_model.delays, di, dj)
-    delays = ntuple(
-        k -> ifelse(k == g.i, x, ifelse(k == g.j, y, suffix_cost.delays[k])),
-        Val{N}())
+    delays = @inbounds _replace_pair(suffix_cost.delays, g, x, y)
     return _SuffixCost(work + suffix_cost.work, delays)
 end
 
@@ -497,6 +517,77 @@ DecisionDiagram{K}(n::Integer) where {K} =
 
 Base.copy(diagram::DecisionDiagram{K}) where {K} =
     DecisionDiagram{K}(copy.(diagram.layers), copy(diagram.accept_states))
+
+
+####################################################### AUTOMATON DATA STRUCTURE
+
+
+export Automaton
+
+
+struct Automaton{L,I}
+    label::Matrix{L} # [symbol, state]
+    next_state::Matrix{I} # [symbol, state]
+    accept_state::BitVector # initial state is always state 1
+end
+
+
+function _tabulate_automaton(
+    ::Type{Automaton{L,I}},
+    transition::F,
+    accept::P,
+    initial_state::T,
+    num_symbols::Int,
+    limit::Int,
+) where {L,I,F,P,T}
+    if limit <= 0
+        return nothing
+    end
+    states = T[initial_state]
+    state_table = Dict{T,Int}(initial_state => 1)
+    label = L[]
+    next_state = I[]
+    for (i, state) in enumerate(states)
+        for symbol = 1:num_symbols
+            destination, edge_label = transition(state, symbol)
+            j = isequal(state, destination) ? i :
+                get!(state_table, destination, length(states) + 1)
+            if j > limit
+                return nothing
+            elseif j > length(states)
+                push!(states, destination)
+            end
+            push!(label, edge_label)
+            push!(next_state, j)
+        end
+    end
+    return Automaton(
+        reshape(label, (num_symbols, length(states))),
+        reshape(next_state, (num_symbols, length(states))),
+        accept.(states))
+end
+
+
+function _accept_distance(edge_weight::F, m::Automaton) where {F}
+    result = ifelse.(m.accept_state, 0, typemax(Int) >> 1)
+    while true
+        improved = false
+        @inbounds for state in Iterators.reverse(eachindex(result))
+            best = result[state]
+            @simd for symbol in axes(m.next_state, 1)
+                best = min(best,
+                    edge_weight(symbol, m.label[symbol, state]) +
+                        result[m.next_state[symbol, state]])
+            end
+            improved |= (best < result[state])
+            result[state] = best
+        end
+        if !improved
+            break
+        end
+    end
+    return result
+end
 
 
 ################################################################################
